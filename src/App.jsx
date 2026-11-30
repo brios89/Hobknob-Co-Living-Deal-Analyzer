@@ -830,7 +830,7 @@ function Analyzer({ onLock, trialEnds }) {
 
           <Card title="Notes"><textarea className={`${inputCls} min-h-[80px]`} value={d.notes} onChange={(e) => set("notes", e.target.value)} placeholder="Zoning, HOA rules, lender, contractor quotes, questions to ask..." /></Card>
 
-          <Checklist type={type} />
+          <Checklist type={type} mf={a.mf} />
         </div>
 
         {/* ---------- Results ---------- */}
@@ -973,26 +973,27 @@ function HowToUse({ onClose }) {
   }, [onClose]);
   const steps = [
     ["Address", "Optional. Type the address and pick it from the list. Look up confirms it and gives you links to find the beds, baths, square feet and taxes."],
-    ["1. What kind of deal is it?", "Pick Buy & Convert, Creative Buy or House Hack. Then pick how you will rent it: Co-Living by the room, Private units, or Hybrid."],
+    ["1. What kind of deal is it?", "Pick Buy & Convert, Creative Buy or House Hack. Then pick how you will rent it: Co-Living by the room, Private units, or Hybrid. In a building, you set how each unit type rents in step 3 instead."],
     ["2. The property", "Bedrooms, bathrooms and square feet as it sits today, and the bathrooms it will have once it is set up. For a duplex up to a 100-unit building, enter the number of units, and step 3 turns into a unit mix."],
-    ["3. Rent and income", "List every rentable bedroom or unit after the conversion and what each one rents for, furnished with utilities included. Also enter the traditional whole-house rent. Most lenders qualify the loan on that number, not on room rents. In a building, each unit type rents co-living by the room, private mid-term, or traditional 12-month, and each one gets a traditional rent for the lender."],
-    ["4. Getting it ready", "How many months until it is rented, the renovation items and the furnishing. Open each section to fill it in. Furnishing also takes your own total if you already have one."],
-    ["5. Monthly operating costs", "These start with Hobknob's 12-month averages for a 5-bedroom co-living home. Change any of them to match your house and market."],
+    ["3. Rent and income", "List every rentable bedroom or unit after the conversion and what each one rents for, furnished with utilities included. Also enter the traditional whole-house rent. Most lenders qualify the loan on that number, not on room rents. In a building, add each unit type with how many, the bedrooms, how it rents (co-living by the room, mid-term furnished, or traditional 12-month) and its rent, plus a traditional rent for the lender. Then pick who pays the utilities: you in the co-living and mid-term units only, or you in every unit."],
+    ["4. Getting it ready", "How many months until it is rented, the renovation items and the furnishing. Open each section to fill it in. Furnishing also takes your own total if you already have one. In a building, furnishing is figured for each co-living and mid-term unit from the unit mix. Traditional units are unfurnished."],
+    ["5. Monthly operating costs", "These start with Hobknob's 12-month averages for a 5-bedroom co-living home. Change any of them to match your house and market. In a building, each cost is per unit, per room or for the whole building and multiplies out for you. Each tip shows where the starting number came from, and a note warns you if the total looks low for the income. Management is $61.50 per door: each co-living room and each private or traditional unit."],
     ["6. Buying it", "The price, the loan and the after-repair value. The price and the after-repair value are both required, so there are no numbers and no verdict until they are in. If you use hard money, pick your long-term plan to pay it off. On a 5+ unit building, enter the market cap rate instead of an after-repair value, because those buildings are valued on their income. House hacking works up to 4 units."],
     ["7. 5-year assumptions", "Appreciation and taxes for the 5-year return. It does not show for hard money, because that loan comes due."],
   ];
   const results = [
     ["The verdict", `Strong, Solid, Thin or Pass, based on cash-on-cash: ${TARGETS.cocStrong}% or more is strong, ${TARGETS.cocSolid}% is solid, ${TARGETS.cocThin}% is thin.`],
     ["Cash flow and cash-on-cash", "What the house makes each month after every cost, and that yearly cash flow compared to the cash you put in. On hard money deals these are the numbers after the hard money is paid off."],
-    ["Lender DSCR", `The traditional rent divided by the loan payment with taxes and insurance. Most lenders want ${TARGETS.dscrMin} or higher.`],
+    ["Lender DSCR", `The traditional rent divided by the loan payment with taxes and insurance. Most lenders want ${TARGETS.dscrMin} or higher. On a 5+ unit building it is the traditional NOI divided by the loan payment, and most commercial lenders want 1.20 to 1.25 or higher.`],
+    ["Building results", "For 2 or more units you also see the price per unit and the cost per door. On 5+ units you see the value at your cap rate, and when the loan comes due (the balloon) and how much will still be owed."],
     ["What it takes", "Set a target cash-on-cash and it shows the average rent, or the most you can pay, to hit it."],
   ];
   const tools = [
     ["Your work saves as you type", "It stays in this browser. Save deal keeps a copy under My deals so you can come back to it."],
     ["New", "Starts a blank deal and clears the form, so save first if you want to keep the one you have."],
     ["Report", "Downloads a one-page summary of the deal to share or print."],
-    ["Contractor documents", "Print a Scope of Work, Punch List and Rehab Estimate built from this deal. Type over any text to change it."],
-    ["Before you commit", "A checklist of what to confirm for your deal type before you make an offer."],
+    ["Contractor documents", "Print a Scope of Work, Punch List and Rehab Estimate built from this deal. Type over any text to change it. For now they are built for one house, so for a building, edit them unit by unit."],
+    ["Before you commit", "A checklist of what to confirm for your deal type and building size before you make an offer."],
     ["The ⓘ icons", "Tap one next to any field for a quick explanation."],
   ];
   const List = ({ items }) => (
@@ -1258,7 +1259,7 @@ function ContractorDocs({ d, setIn, mfMode }) {
 }
 
 // Before-you-commit checklist, by deal type.
-function Checklist({ type }) {
+function Checklist({ type, mf }) {
   const [open, setOpen] = useState(false);
   const common = [
     "Zoning and occupancy rules: how many unrelated adults can live there, and whether rent-by-the-room is allowed.",
@@ -1272,7 +1273,14 @@ function Checklist({ type }) {
     creative: ["An attorney or title company experienced in Subject-To and seller financing.", "The mortgage statement, to verify the balance, payment and that it is current.", "A plan for the due-on-sale clause, and how payments will be made and verified."],
     hack: ["The lender's owner-occupancy rules: how long you must live there.", "Whether house rules and shared space still work for you as the person living there."],
   };
-  const items = [...common, ...(byType[type] || [])];
+  // Buildings (2+ units): extra items. 5+ units: commercial loan terms too.
+  const building = !mf ? [] : [
+    "The rent roll and the last 12 months of income and expenses from the seller, plus the actual utility bills.",
+    "Whether each unit has its own meters. That decides who can pay the utilities.",
+    "City rules for renting by the room in a multi-unit building. Some cities license it or limit it, especially in bigger buildings.",
+    ...(mf.commercial ? ["The commercial loan terms in writing: the rate, the amortization, when the balloon comes due, and any prepayment penalty."] : []),
+  ];
+  const items = [...common, ...(byType[type] || []), ...building];
   return (
     <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
       <button type="button" onClick={() => setOpen((o) => !o)} className="flex w-full items-center justify-between">
