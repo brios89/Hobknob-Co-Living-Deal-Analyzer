@@ -106,7 +106,7 @@ function shell({ title, fileName, facts, intro, body }) {
 <tr><td class="k">Date</td><td>${esc(facts.today)}</td><td class="k">Contractor phone</td><td>&nbsp;</td></tr></tbody></table>
 ${intro || ""}
 ${body}
-<div class="foot">Prepared with the Hobknob Co-Living Academy Deal Analyzer. This is a template and a starting point, not legal advice or a guarantee of cost or results. Have a local attorney review any contract before you sign it, and confirm code requirements with your local building department.</div>
+<div class="foot">Prepared with Hobknob's Deal Analyzer. This is a template and a starting point, not legal advice or a guarantee of cost or results. Have a local attorney review any contract before you sign it, and confirm code requirements with your local building department.</div>
 </div>
 <script>
 (function(){

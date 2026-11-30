@@ -1,14 +1,15 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Home, Handshake, BedDouble, Info, Save, FilePlus2, FolderOpen, Download, Lock, Trash2,
-  CheckCircle2, AlertTriangle, XCircle, Lightbulb, ChevronDown, ChevronUp, Users, Layers, FileText, ClipboardList, Calculator, MapPin, Search, ExternalLink, Loader2, HelpCircle, X,
+  CheckCircle2, AlertTriangle, XCircle, Lightbulb, ChevronDown, ChevronUp, Users, Layers, FileText, ClipboardList, Calculator, MapPin, Search, ExternalLink, Loader2, HelpCircle, X, Plus,
 } from "lucide-react";
 import {
   analyze, whatItTakes, refiPlan, num, fmt$, pct, EXPENSE_ITEMS, CAPEX_ITEMS, FURNISH_RATES, MGMT_PER_ROOM, TARGETS, DEAL_TYPES,
+  MF_USES, MF_EXPENSES, mfDefault,
 } from "./calc.js";
 import { buildScope, buildPunch, buildRehab, openPrintable, projectFacts } from "./docs.js";
 
-// Hobknob Co-Living Academy Deal Analyzer. Students type the property facts, the app does the rest.
+// Hobknob's Deal Analyzer (Hobknob Co-Living Academy). Students type the property facts, the app does the rest.
 // No property-data APIs: nothing here bills anyone per lookup.
 
 const BRAND = "#4c9a31"; // the logo green (#6cbb4a), deepened so white button text stays readable
@@ -47,7 +48,16 @@ const newDeal = () => ({
   lender: "bank", hmPurchasePct: 90, hmRehabPct: 100, hmRate: 12, hmPoints: 2, hmMonths: 12, hmRollCosts: false,
   hmSetupFunding: "cash", slAmount: "", slRate: 10, slYears: 5, slIO: false, slPayAtRefi: true,
   refiType: "dscr", refiKind: "cashout", rtLtv: 80, rtRate: 7.25, refiLtv: 75, refiRate: 7.5, refiYears: 30, refiCostPct: 3, pmAmount: "", pmRate: 10, pmYears: 30, pmIO: false,
+  // Multifamily: 1 = a single house. 2 or more turns on the unit mix (Brian, Nov 2026).
+  buildingUnits: 1, mix: [], mfUtilities: "furnished", mfExp: {}, capRate: "", mfBalloon: 7,
 });
+const MAX_BUILDING_UNITS = 200, MAX_MIX_ROWS = 8;
+const mixRow = (use, count, beds) => ({ label: "", count, use, beds, rent: "", tradRent: "", live: false });
+// The first unit mix for a building, from the rental model picked in step 1.
+const startMix = (model, n) => model === "private" ? [mixRow("private", n, 1)]
+  : model === "hybrid" ? [mixRow("coliving", Math.ceil(n / 2), 3), ...(Math.floor(n / 2) > 0 ? [mixRow("private", Math.floor(n / 2), 1)] : [])]
+  : [mixRow("coliving", n, 3)];
+const mfExpDefaults = (n) => Object.fromEntries(MF_EXPENSES.map(([k]) => [k, String(mfDefault(k, n))]));
 
 // A saved deal from an older version may name a deal type that no longer exists. Fall back to Buy & Convert.
 const cleanDeal = (saved) => {
@@ -197,7 +207,7 @@ function Gate({ onUnlock, expired }) {
     <div className="flex min-h-screen items-center justify-center bg-slate-50 px-4">
       <form onSubmit={submit} className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-6 text-center shadow-sm">
         <img src="/academy-logo.png" alt="Hobknob Co-Living Academy" className="mx-auto h-20 w-auto" />
-        <h1 className="mt-4 text-lg font-bold text-slate-900">Co-Living Deal Analyzer</h1>
+        <h1 className="mt-4 text-lg font-bold text-slate-900">Hobknob's Deal Analyzer</h1>
         {ended ? (
           <div className="mt-3 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-left">
             <div className="text-[14px] font-bold text-emerald-900">Your free trial has ended</div>
@@ -283,6 +293,22 @@ function Analyzer({ onLock, trialEnds }) {
     units: p.units.map((u, j) => ({ ...u, owner: key === "units" && j === i ? !u.owner : false })),
   }));
   const fillAll = (key, v) => setD((p) => ({ ...p, [key]: p[key].map((r) => ({ ...r, rent: v })) }));
+  // ---- Multifamily ----
+  const mfMode = num(d.buildingUnits) >= 2;
+  const setBuildingUnits = (v) => setD((p) => {
+    const n = Math.max(1, Math.min(MAX_BUILDING_UNITS, Math.round(num(v)) || 1));
+    if (String(v).trim() === "") return { ...p, buildingUnits: "" };
+    if (n < 2) return { ...p, buildingUnits: n };
+    const mix = !p.mix || !p.mix.length ? startMix(p.model, n) : p.mix.length === 1 ? [{ ...p.mix[0], count: n }] : p.mix;
+    let mfExp = p.mfExp && Object.keys(p.mfExp).length ? { ...p.mfExp } : mfExpDefaults(n);
+    // Payroll starts at $0 under 50 units. If it still holds the automatic amount, follow the new size.
+    const oldN = Math.round(num(p.buildingUnits)) || 1;
+    if (String(mfExp.payroll ?? "") === String(mfDefault("payroll", oldN))) mfExp.payroll = String(mfDefault("payroll", n));
+    return { ...p, buildingUnits: n, mix, mfExp };
+  });
+  const setMix = (i, k, v) => setD((p) => ({ ...p, mix: p.mix.map((r, j) => (j === i ? { ...r, [k]: v } : k === "live" && v ? { ...r, live: false } : r)) }));
+  const addMix = () => setD((p) => ({ ...p, mix: [...(p.mix || []), mixRow(p.model === "private" ? "private" : "traditional", 1, 1)].slice(0, MAX_MIX_ROWS) }));
+  const removeMix = (i) => setD((p) => ({ ...p, mix: p.mix.filter((_, j) => j !== i) }));
 
   // The deal as the math sees it: only the rentals the chosen model uses, and furnishing counts that
   // fall back to the property facts when left blank.
@@ -312,7 +338,8 @@ function Analyzer({ onLock, trialEnds }) {
   const pending = a.verdict.tone === "none";   // a required input is missing, so no headline numbers yet
   // Value check for bank, DSCR and FHA loans. A lender only lends a share of what the house is worth
   // (DSCR lenders about 75% to 80%, FHA up to 96.5%), so a loan bigger than that is not a real loan.
-  const arvNum = num(d.arv);
+  const commercial = !!(a.mf && a.mf.commercial);
+  const arvNum = a.arvUsed;   // the after-repair value, or on 5+ units the value from the cap rate
   const bankLoan = (type === "buy" && d.lender !== "hard") || type === "hack";
   const valueCap = type === "hack" ? 96.5 : 80;
   const loanTooBig = bankLoan && arvNum > 0 && a.loan > (arvNum * valueCap) / 100;
@@ -345,7 +372,7 @@ function Analyzer({ onLock, trialEnds }) {
           <div className="flex items-center gap-3">
             {/* Trimmed copy of the logo (no empty margin), so it reads bigger at the same header height. */}
             <img src="/academy-logo-header.png" alt="Hobknob Co-Living Academy" className="h-11 w-auto sm:h-16" />
-            <span className="border-l-2 border-slate-200 pl-3 text-[15px] font-extrabold leading-tight tracking-tight text-slate-900 sm:text-2xl">Co-Living Deal Analyzer</span>
+            <span className="border-l-2 border-slate-200 pl-3 text-[15px] font-extrabold leading-tight tracking-tight text-slate-900 sm:text-2xl">Hobknob's Deal Analyzer</span>
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
             {savedMsg && <span className="text-[12px] font-semibold text-emerald-700">{savedMsg}</span>}
@@ -427,7 +454,7 @@ function Analyzer({ onLock, trialEnds }) {
                 <Chips value={model} onChange={(v) => set("model", v)} opts={[["coliving", "Co-Living (by the room)"], ["private", "Private units"], ["hybrid", "Hybrid (rooms + units)"]]} />
               </Field>
               <p className="mt-1.5 text-[11.5px] text-slate-600">
-                {model === "coliving" ? "Every bedroom rents on its own, and everyone shares the kitchen and common areas." : model === "private" ? "Each unit is a furnished private apartment (a studio, a 1-bed, and so on) rented mid-term." : "Some of it rents by the room, some as private furnished units, like a duplex with one side co-living."}
+                {mfMode ? "In a building, you set how each unit type rents in step 3: co-living by the room, private mid-term, or traditional 12-month. Mix them however you want." : model === "coliving" ? "Every bedroom rents on its own, and everyone shares the kitchen and common areas." : model === "private" ? "Each unit is a furnished private apartment (a studio, a 1-bed, and so on) rented mid-term." : "Some of it rents by the room, some as private furnished units, like a duplex with one side co-living."}
               </p>
             </div>
           </Card>
@@ -436,14 +463,16 @@ function Analyzer({ onLock, trialEnds }) {
           <Card n="2" title="The property" sub="The facts as it sits today, and what it will be once it is set up.">
             <div className="grid gap-3 sm:grid-cols-2">
               <Field label="Deal name" hint="for your saved deals"><Text value={d.name} onChange={(v) => set("name", v)} placeholder="Oak St 5-bed" /></Field>
+              <Field label="Units in the building" hint="1 for a house" tip="A single-family house is 1. A duplex is 2, all the way up to a 100-unit apartment building. With 2 or more, step 3 turns into a unit mix. At 5 or more units it is a commercial building: commercial loans, and the value comes from the income."><Num value={d.buildingUnits} onChange={setBuildingUnits} placeholder="1" /></Field>
             </div>
+            {mfMode && type === "hack" && num(d.buildingUnits) > 4 && <div className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[12px] text-amber-900">House hacking works up to 4 units. Above that it is a commercial building, so pick Buy & Convert or Creative Buy in step 1.</div>}
             <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-4">
               <Field label="Bedrooms now"><Num value={d.beds} onChange={(v) => set("beds", v)} /></Field>
               <Field label="Bathrooms now"><Num value={d.baths} onChange={(v) => set("baths", v)} /></Field>
               <Field label="Square feet"><Num value={d.sqft} onChange={(v) => set("sqft", v)} /></Field>
               <Field label="Bathrooms after" tip="After any bathroom you add. A good co-living ratio is no more than 2 to 3 people per bathroom."><Num value={d.bathsAfter} onChange={(v) => set("bathsAfter", v)} placeholder={d.baths || "0"} /></Field>
             </div>
-            {num(d.bathsAfter || d.baths) > 0 && rentableAuto > 0 && showRooms && (
+            {!mfMode && num(d.bathsAfter || d.baths) > 0 && rentableAuto > 0 && showRooms && (
               <div className={`mt-2 text-[12px] ${d.roomCount / num(d.bathsAfter || d.baths) > 3 ? "text-amber-700" : "text-slate-600"}`}>
                 {(d.roomCount / num(d.bathsAfter || d.baths)).toFixed(1)} rented rooms per bathroom{d.roomCount / num(d.bathsAfter || d.baths) > 3 ? ". Over 3 per bathroom makes rooms harder to rent. Consider adding a bathroom." : "."}
               </div>
@@ -451,8 +480,9 @@ function Analyzer({ onLock, trialEnds }) {
           </Card>
 
           {/* 3. Income */}
-          <Card n="3" title="Rent and income" sub="List every rentable bedroom or unit after the conversion and what each one rents for, furnished with utilities included.">
-            {showRooms && (
+          <Card n="3" title="Rent and income" sub={mfMode ? "Set up the unit mix: how many of each unit type, how each one rents, and what it rents for." : "List every rentable bedroom or unit after the conversion and what each one rents for, furnished with utilities included."}>
+            {mfMode && <UnitMix d={d} a={a} type={type} setMix={setMix} addMix={addMix} removeMix={removeMix} set={set} />}
+            {!mfMode && showRooms && (
               <div className="mb-4">
                 <div className="flex flex-wrap items-end gap-3">
                   <Field label="Rentable bedrooms" tip="Count every bedroom you will rent, including any you are adding with the conversion. Rooms must meet your local code to count, like an egress window and a closet." className="w-40">
@@ -473,7 +503,7 @@ function Analyzer({ onLock, trialEnds }) {
                 <p className="mt-2 text-[11.5px] text-slate-600">Find room rents near the property on Facebook Marketplace, Furnished Finder, PadSplit, Roomster and Airbnb. Price bigger rooms and rooms with a private bath higher.</p>
               </div>
             )}
-            {showUnits && (
+            {!mfMode && showUnits && (
               <div className="mb-4">
                 <Field label="Private units" className="w-40"><Num value={d.unitCount} onChange={(v) => resize("units", "unitCount", v, MAX_UNITS)} /></Field>
                 <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
@@ -489,11 +519,11 @@ function Analyzer({ onLock, trialEnds }) {
                 <p className="mt-2 text-[11.5px] text-slate-600">Check Furnished Finder and Airbnb monthly stays for furnished units like yours.</p>
               </div>
             )}
-            {type === "hack" && ![...(showRooms ? d.rooms : []), ...(showUnits ? d.units : [])].some((r) => r.owner) && <div className="mb-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[12px] text-amber-900">Tap "I live here" on the room you will live in, so it is not counted as rent.</div>}
+            {!mfMode && type === "hack" && ![...(showRooms ? d.rooms : []), ...(showUnits ? d.units : [])].some((r) => r.owner) && <div className="mb-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[12px] text-amber-900">Tap "I live here" on the room you will live in, so it is not counted as rent.</div>}
             <div className="grid gap-3 sm:grid-cols-3">
               <Field label="Occupancy" hint="Hobknob uses 95%" tip="The share of the year your rooms are rented. 95% leaves room for turnover between residents."><Num value={d.occupancy} onChange={(v) => set("occupancy", v)} suffix="%" /></Field>
               <Field label="Other income" hint="monthly" tip="Parking, pet fees, laundry machines, storage. Leave blank if none."><Money value={d.otherIncome} onChange={(v) => set("otherIncome", v)} /></Field>
-              <Field label={model === "private" ? "Traditional rent, all units" : "Whole-house rent"} hint="for lender DSCR" tip={`What ${model === "private" ? "the units" : "the house"} would rent for on a normal 12-month lease, unfurnished, tenant pays utilities. Check Zillow rentals. Most lenders use this number, not room rents, to size the loan. Brian knows of only one lender that counts by-the-room income, and a few that count Airbnb income. It also shows what co-living adds.`}><Money value={d.wholeHouseRent} onChange={(v) => set("wholeHouseRent", v)} /></Field>
+              {!mfMode && <Field label={model === "private" ? "Traditional rent, all units" : "Whole-house rent"} hint="for lender DSCR" tip={`What ${model === "private" ? "the units" : "the house"} would rent for on a normal 12-month lease, unfurnished, tenant pays utilities. Check Zillow rentals. Most lenders use this number, not room rents, to size the loan. Brian knows of only one lender that counts by-the-room income, and a few that count Airbnb income. It also shows what co-living adds.`}><Money value={d.wholeHouseRent} onChange={(v) => set("wholeHouseRent", v)} /></Field>}
             </div>
           </Card>
 
@@ -521,7 +551,18 @@ function Analyzer({ onLock, trialEnds }) {
                 <span className="text-[13px] font-bold text-slate-800">Furnishing and setup <span className="font-mono text-slate-600">{fmt$(a.furnishing)}</span>{num(d.furnishOverride) > 0 && <span className="ml-1 text-[11px] font-normal text-slate-500">(your number)</span>}</span>
                 {showFurnish ? <ChevronUp className="h-4 w-4 text-slate-500" /> : <ChevronDown className="h-4 w-4 text-slate-500" />}
               </button>
-              {showFurnish && (
+              {showFurnish && mfMode && (
+                <div className="border-t border-slate-100 p-3">
+                  <p className="mb-2 text-[12px] text-slate-600">From Hobknob's furnishing costs (as of 10/01/2025), appliances not included. Each furnished unit gets its bedrooms ({fmt$(FURNISH_RATES.bedroom)} each), a bathroom ({fmt$(FURNISH_RATES.bathroom)}), the kitchen ({fmt$(FURNISH_RATES.kitchen)}) and the living room ({fmt$(FURNISH_RATES.living)}), plus a dining area ({fmt$(FURNISH_RATES.dining)}) for co-living units. Traditional units are unfurnished.</p>
+                  <div className="rounded-lg bg-slate-50 px-3 py-2">
+                    {a.furn.lines.map((l) => <Row key={l.label} label={`${l.label} (${l.qty.toLocaleString()} x ${fmt$(l.rate)})`} value={fmt$(l.cost)} />)}
+                    {!a.furn.lines.length && <div className="text-[12px] text-slate-600">No furnished units in the mix.</div>}
+                    <Row label="Estimate" value={fmt$(a.furn.total)} strong />
+                  </div>
+                  <Field label="Or use your own number" hint="overrides the estimate" className="mt-3 sm:w-64"><Money value={d.furnishOverride} onChange={(v) => set("furnishOverride", v)} placeholder="optional" /></Field>
+                </div>
+              )}
+              {showFurnish && !mfMode && (
                 <div className="border-t border-slate-100 p-3">
                   <p className="mb-2 text-[12px] text-slate-600">Hobknob's furnishing costs per room (as of 10/01/2025), appliances not included. Blank counts come from the property. Hobknob shops for decor at TJ Maxx, HomeGoods, Burlington and Goodwill, and for furniture on Facebook Marketplace, Amazon (beds), Wayfair, Walmart and Restore.</p>
                   <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
@@ -543,17 +584,18 @@ function Analyzer({ onLock, trialEnds }) {
           </Card>
 
           {/* 5. Expenses */}
-          <Card n="5" title="Monthly operating costs" sub="Pre-filled with Hobknob's 12-month averages for a 5-bedroom co-living home. Change any of them to match your house and market.">
-            <div className="grid gap-3 sm:grid-cols-3">
+          <Card n="5" title="Monthly operating costs" sub={mfMode ? "Pre-filled per unit or per room, then multiplied out for the building. The sources are in each tip. Change any of them to match your building and market." : "Pre-filled with Hobknob's 12-month averages for a 5-bedroom co-living home. Change any of them to match your house and market."}>
+            {mfMode && <MfExpenses d={d} a={a} setIn={setIn} set={set} />}
+            {!mfMode && <div className="grid gap-3 sm:grid-cols-3">
               {EXPENSE_ITEMS.filter(([k]) => k !== "hoa" || model === "private").map(([k, l]) => (
                 <Field key={k} label={l} hint={k === "hoa" ? "private units only" : undefined}><Money value={d.expenses[k]} onChange={(v) => setIn("expenses", k, v)} /></Field>
               ))}
               <Field label="Management per room / unit" hint={d.selfManage ? "self-managed" : `x ${a.rentedCount} = ${fmt$(a.mgmt)}`} tip="Hobknob budgets $61.50 per room or unit per month. Keep it in even if you self-manage, so the deal still works the day you hire it out.">
                 <Money value={d.selfManage ? "0" : d.mgmtPerRoom} onChange={(v) => set("mgmtPerRoom", v)} />
               </Field>
-            </div>
+            </div>}
             <div className="mt-3"><Check checked={d.selfManage} onChange={(v) => set("selfManage", v)}>I will manage it myself (management at $0)</Check></div>
-            {model === "private" ? (
+            {mfMode ? null : model === "private" ? (
               <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[12px] leading-snug text-amber-900"><b>If there is an HOA, read its rules before you make an offer.</b> Many HOAs do not allow leases shorter than 12 months, and some do not allow renting at all. A mid-term rental may not be allowed.</div>
             ) : (
               <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[12px] leading-snug text-amber-900"><b>HOA homes are usually not a fit for co-living.</b> In Brian's experience, about 99% of HOAs do not allow renting by the room, so HOA dues are left out here. If this house has an HOA, read the rules before you go any further.</div>
@@ -582,7 +624,10 @@ function Analyzer({ onLock, trialEnds }) {
                   <Field label="Points" hint="typical 1-5" tip="An upfront fee. 1 point = 1% of the loan."><Num value={d.hmPoints} onChange={(v) => set("hmPoints", v)} suffix="pts" /></Field>
                   <Field label="Loan length" hint="typical 6-24"><Num value={d.hmMonths} onChange={(v) => set("hmMonths", v)} suffix="mo" /></Field>
                   <Field label="Closing costs" tip="Verify with your title company."><Money value={d.closing} onChange={(v) => set("closing", v)} /></Field>
-                  <Field label="After-repair value" hint="required" tip="What it will be worth once converted. Most hard money lenders cap the loan at 70% to 75% of this number, and the refinance is based on it."><Money value={d.arv} onChange={(v) => set("arv", v)} /></Field>
+                  {commercial
+                    ? <Field label="Market cap rate" hint="required" tip={CAP_TIP}><Num value={d.capRate} onChange={(v) => set("capRate", v)} suffix="%" /></Field>
+                    : <Field label="After-repair value" hint="required" tip="What it will be worth once converted. Most hard money lenders cap the loan at 70% to 75% of this number, and the refinance is based on it."><Money value={d.arv} onChange={(v) => set("arv", v)} /></Field>}
+                  {commercial && <Shown label="Value at that cap rate" hint="traditional income" value={arvNum > 0 ? fmt$(arvNum) : "--"} />}
                   <Shown label="Hard money payment" hint="interest only" value={a.hard ? fmt$(a.pAndI) : "--"} />
                   <div className="sm:col-span-3">
                     <Check checked={num(d.hmPurchasePct) === 100 && num(d.hmRehabPct) === 100 && !!d.hmRollCosts}
@@ -633,7 +678,9 @@ function Analyzer({ onLock, trialEnds }) {
                     )}
                     {refi.type === "dscr" && (
                       <div className="mt-3 grid gap-3 sm:grid-cols-3">
-                        <Field label="After-repair value" hint="same as above" tip="The DSCR lender's appraisal. The new loan is a share of this value. It is the same number as the after-repair value above, so changing it here changes it there."><Money value={d.arv} onChange={(v) => set("arv", v)} /></Field>
+                        {commercial
+                          ? <Shown label="Value at your cap rate" hint="same as above" value={arvNum > 0 ? fmt$(arvNum) : "--"} />
+                          : <Field label="After-repair value" hint="same as above" tip="The DSCR lender's appraisal. The new loan is a share of this value. It is the same number as the after-repair value above, so changing it here changes it there."><Money value={d.arv} onChange={(v) => set("arv", v)} /></Field>}
                         {refi.kind === "rateterm"
                           ? <Field label="Max loan to value" hint="typical 75-80%" tip="For rate and term, most DSCR lenders go up to 75% to 80% of the appraised value. The loan is only as big as the payoff needs, up to this limit."><Num value={d.rtLtv} onChange={(v) => set("rtLtv", v)} suffix="%" /></Field>
                           : <Field label="Loan to value" hint="typical 70-75%" tip="DSCR lenders lend a share of the appraised value. For cash-out, most stop at 70% to 75%."><Num value={d.refiLtv} onChange={(v) => set("refiLtv", v)} suffix="%" /></Field>}
@@ -663,7 +710,7 @@ function Analyzer({ onLock, trialEnds }) {
                     ) : (
                     <div className={`mt-3 grid grid-cols-2 gap-2 ${refi.type === "private" ? "sm:grid-cols-3 xl:grid-cols-5" : "sm:grid-cols-3"}`}>
                       {refi.type === "dscr" && <Stat label="After-repair value" value={fmt$(refi.value)} sub="what the lender's appraisal is based on" />}
-                      {refi.type !== "cash" && <Stat label="New loan" value={fmt$(refi.newLoan)} sub={refi.type === "dscr" ? (num(d.arv) > 0 ? `${pct(refi.ltv)} of the ${fmt$(refi.value)} value` : "enter the after-repair value") : refi.ltv != null ? `${pct(refi.ltv)} of the value` : null} />}
+                      {refi.type !== "cash" && <Stat label="New loan" value={fmt$(refi.newLoan)} sub={refi.type === "dscr" ? (arvNum > 0 ? `${pct(refi.ltv)} of the ${fmt$(refi.value)} value` : "enter the after-repair value") : refi.ltv != null ? `${pct(refi.ltv)} of the value` : null} />}
                       {refi.type !== "cash" && <Stat label="Total monthly payment" value={fmt$(refi.pitia)} sub={`${fmt$(refi.payment)} loan${refi.io ? " (interest only)" : ""} + ${fmt$(refi.taxesIns)} ${model === "private" && num(d.expenses?.hoa) > 0 ? "taxes, insurance and HOA" : "taxes and insurance"}`} />}
                       <Stat label={refi.cashToClose >= 0 ? "Cash to close" : "Cash back to you"} value={fmt$(Math.abs(refi.cashToClose))} sub={refi.cashToClose >= 0 ? "to pay off the hard money" : "after paying off the hard money"} tone={refi.cashToClose < 0 ? "good" : "default"} />
                       <Stat label="Monthly cash flow" value={fmt$(refi.cashFlow)} sub="after the payoff" tone={refi.cashFlow > 0 ? "good" : "bad"} />
@@ -685,19 +732,28 @@ function Analyzer({ onLock, trialEnds }) {
             {(type === "hack" || (type === "buy" && d.lender !== "hard")) && (
               <div className="grid gap-3 sm:grid-cols-3">
                 <Field label="Purchase price"><Money value={d.price} onChange={(v) => set("price", v)} /></Field>
-                {type === "buy"
+                {type === "buy" && commercial
+                  ? <Field label="Loan to value" hint="commercial: 75-80%" tip="Commercial lenders on 5+ unit buildings usually lend up to 75% to 80% of the value, so plan on 20% to 30% down. They qualify on the building's income, not yours."><Num value={d.ltv} onChange={(v) => set("ltv", v)} suffix="%" /></Field>
+                  : type === "buy"
                   ? <Field label="Loan to value" hint="DSCR lenders: 75-80%" tip="The share of the price the lender pays. DSCR loans qualify on the property's rent, not your job, and usually lend 75-80%. Most use the traditional rent, not room rents."><Num value={d.ltv} onChange={(v) => set("ltv", v)} suffix="%" /></Field>
                   : <Field label="Loan to value" hint="FHA: 96.5%" tip="Owner-occupied loans can go much higher. FHA lends up to 96.5% (3.5% down) on homes with 1 to 4 units when you live in one. Confirm with your lender."><Num value={d.hackLtv} onChange={(v) => set("hackLtv", v)} suffix="%" /></Field>}
                 <Field label="Closing costs" tip="Verify with your title company."><Money value={d.closing} onChange={(v) => set("closing", v)} /></Field>
                 <Field label="Interest rate"><Num value={d.rate} onChange={(v) => set("rate", v)} suffix="%" /></Field>
-                <Field label="Loan term"><Num value={d.term} onChange={(v) => set("term", v)} suffix="yrs" /></Field>
+                <Field label={commercial && type === "buy" ? "Amortization" : "Loan term"} tip={commercial && type === "buy" ? "How many years the payment is figured over. Commercial loans usually amortize over 25 to 30 years but come due sooner (the balloon)." : undefined}><Num value={d.term} onChange={(v) => set("term", v)} suffix="yrs" /></Field>
+                {commercial && type === "buy" && <Field label="Balloon due in" hint="typical 5-10" tip="Commercial loans usually come due in 5 to 10 years, long before they are paid off. Whatever is still owed then has to be refinanced or paid off by selling."><Num value={d.mfBalloon} onChange={(v) => set("mfBalloon", v)} suffix="yrs" /></Field>}
                 {type === "hack" && <Field label="Mortgage insurance" hint="% of loan per year" tip="FHA charges a yearly mortgage insurance premium, commonly 0.55% of the loan for most borrowers. Confirm your number with your lender."><Num value={d.miPct} onChange={(v) => set("miPct", v)} suffix="%" /></Field>}
-                <Field label="After-repair value" hint="required" tip="What it will be worth once converted. Lenders lend based on this value. It also drives the 5-year appreciation and the loan check. Look at recent sales of similar homes nearby."><Money value={d.arv} onChange={(v) => set("arv", v)} /></Field>
-                {bankLoan && !(arvNum > 0) && <div className="sm:col-span-3 text-[12px] text-rose-700">Enter the after-repair value. It is required, because lenders lend based on what the house is worth.</div>}
+                {commercial
+                  ? <Field label="Market cap rate" hint="required" tip={CAP_TIP}><Num value={d.capRate} onChange={(v) => set("capRate", v)} suffix="%" /></Field>
+                  : <Field label="After-repair value" hint="required" tip={`What it will be worth once converted. Lenders lend based on this value. It also drives the 5-year appreciation and the loan check. Look at recent sales of similar ${mfMode ? "2 to 4 unit buildings" : "homes"} nearby.`}><Money value={d.arv} onChange={(v) => set("arv", v)} /></Field>}
+                {commercial && <Shown label="Value at that cap rate" hint="traditional income" value={arvNum > 0 ? fmt$(arvNum) : "--"} />}
+                {commercial && a.mf.tradNoi !== 0 && !a.mf.missingTrad && <div className="sm:col-span-3 text-[12px] text-slate-600">On traditional rents the building makes about {fmt$(a.mf.tradNoi)} a month ({fmt$(a.mf.tradNoi * 12)} a year) after costs. Lenders value it at that income divided by the market cap rate.</div>}
+                {bankLoan && !(arvNum > 0) && <div className="sm:col-span-3 text-[12px] text-rose-700">{commercial ? (a.mf.missingTrad ? "Enter the traditional rent for every unit type in step 3, and the market cap rate. A 5+ unit building is valued on traditional income." : "Enter the market cap rate. A 5+ unit building is valued on its income, not on comps.") : "Enter the after-repair value. It is required, because lenders lend based on what the house is worth."}</div>}
+                {a.balloonDue > 0 && type === "buy" && <div className="sm:col-span-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[12px] leading-snug text-amber-900"><b>The loan comes due in {a.balloonYears} years</b> with about {fmt$(a.balloonDue)} still owed. Plan to refinance or sell by then, and know that rates may be higher when you do.</div>}
                 {(loanTooBig || valueLow) && (
                   <div className="sm:col-span-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-[12px] leading-snug text-rose-900">
                     {loanTooBig
-                      ? <>A {fmt$(a.loan)} loan is {pct((a.loan / arvNum) * 100)} of the {fmt$(arvNum)} value you entered. Lenders only lend up to about {type === "hack" ? "96.5%" : "75% to 80%"} of what the house appraises for, so this loan would not happen. Check the after-repair value, or plan to bring more cash.</>
+                      ? <>A {fmt$(a.loan)} loan is {pct((a.loan / arvNum) * 100)} of the {fmt$(arvNum)} value{commercial ? " (traditional income at your cap rate)" : " you entered"}. Lenders only lend up to about {type === "hack" ? "96.5%" : "75% to 80%"} of what the house appraises for, so this loan would not happen. Check the after-repair value, or plan to bring more cash.</>
+                      : commercial ? <>On traditional income at your cap rate, the building is worth about {fmt$(arvNum)}, less than the price plus renovation ({fmt$(a.price + a.reno)}). A lender may not see enough value to lend what you need.</>
                       : <>The after-repair value ({fmt$(arvNum)}) is less than the price plus renovation ({fmt$(a.price + a.reno)}). Double-check it. If that is really what it is worth, you are paying more than it will appraise for.</>}
                   </div>
                 )}
@@ -770,7 +826,7 @@ function Analyzer({ onLock, trialEnds }) {
             </Card>
           )}
 
-          <ContractorDocs d={d} setIn={setIn} />
+          <ContractorDocs d={d} setIn={setIn} mfMode={mfMode} />
 
           <Card title="Notes"><textarea className={`${inputCls} min-h-[80px]`} value={d.notes} onChange={(e) => set("notes", e.target.value)} placeholder="Zoning, HOA rules, lender, contractor quotes, questions to ask..." /></Card>
 
@@ -785,7 +841,7 @@ function Analyzer({ onLock, trialEnds }) {
           </div>
 
           <div className="grid grid-cols-2 gap-2">
-            {pending ? <Stat label="Monthly cash flow" value="--" big sub={a.verdict.label} /> : <Stat label="Monthly cash flow" value={fmt$(h.cashFlow)} tone={h.cashFlow > 0 ? "good" : a.rentedCount ? "bad" : "default"} big sub={h.cfPerRoom != null ? `${fmt$(h.cfPerRoom)} per room${h.isFinal ? ", after the hard money is paid off" : ""}` : null} />}
+            {pending ? <Stat label="Monthly cash flow" value="--" big sub={a.verdict.label} /> : <Stat label="Monthly cash flow" value={fmt$(h.cashFlow)} tone={h.cashFlow > 0 ? "good" : a.rentedCount ? "bad" : "default"} big sub={h.cfPerRoom != null ? `${fmt$(h.cfPerRoom)} per ${mfMode ? "door" : "room"}${h.isFinal ? ", after the hard money is paid off" : ""}` : null} />}
             {pending ? <Stat label={type === "hack" ? "Your housing cost" : "Cash-on-cash"} value="--" big sub={a.verdict.label} />
               : type === "hack"
                 ? <Stat label="Your housing cost" value={a.hack.yourCost <= 0 ? "$0" : fmt$(a.hack.yourCost)} big sub={a.hack.yourCost <= 0 ? `and you are paid ${fmt$(-a.hack.yourCost)}` : "per month to live there"} tone={a.hack.yourCost <= 0 ? "good" : "warn"} />
@@ -794,20 +850,22 @@ function Analyzer({ onLock, trialEnds }) {
             <Stat label="Cash needed" value={pending ? "--" : fmt$(a.cashIn)} sub="to buy, set up and fill it" />
             {finalRefi && <Stat label="Cash left in the deal" value={fmt$(Math.max(0, h.cashIn))} sub={h.cashIn <= 0 ? (finalRefi.cashLeftIn <= -1 ? `all your cash is back out, plus ${fmt$(Math.abs(finalRefi.cashLeftIn))}` : "all your cash is back out") : "after the hard money is paid off"} />}
             {finalRefi && finalRefi.payment > 0 && <Stat label="New loan payment" value={fmt$(finalRefi.payment)} sub={`${finalRefi.io ? "per month, interest only" : `per month, ${finalRefi.years} years`}. ${fmt$(finalRefi.pitia)} with taxes and insurance`} />}
-            {!finalRefi && <Stat label="Cost per rentable room" value={pending ? "--" : fmt$(a.costPerRoom)} sub="price + renovation / rooms" />}
+            {mfMode && <Stat label="Price per unit" value={pending ? "--" : fmt$(a.pricePerUnit)} sub={`price + renovation / ${a.mf.U} units`} />}
+            {!finalRefi && <Stat label={mfMode ? "Cost per door" : "Cost per rentable room"} value={pending ? "--" : fmt$(a.costPerRoom)} sub={mfMode ? "price + renovation / rooms and units you rent" : "price + renovation / rooms"} />}
+            {a.balloonDue > 0 && type === "buy" && <Stat label="Balloon due" value={fmt$(a.balloonDue)} sub={`in ${a.balloonYears} years. Refinance or sell by then.`} tone="warn" />}
             {a.hard ? (() => {
               // Hard money lenders do not use DSCR. The DSCR that matters is the long-term DSCR loan, sized on the after-repair value.
-              const rentWord = model === "private" ? "traditional" : "whole-house";
-              const v = !(arvNum > 0) ? { value: "--", sub: "Enter the after-repair value in step 6. The refinance loan, and its DSCR, are based on it.", tone: "bad" }
+              const rentWord = mfMode || model === "private" ? "traditional" : "whole-house";
+              const v = !(arvNum > 0) ? { value: "--", sub: commercial ? "Enter the market cap rate in step 6. The refinance loan, and its DSCR, are based on the value it gives." : "Enter the after-repair value in step 6. The refinance loan, and its DSCR, are based on it.", tone: "bad" }
                 : !refi || refi.type !== "dscr" ? { value: "--", sub: "Hard money lenders do not use DSCR. It only applies if your long-term plan is a DSCR loan.", tone: "default" }
-                : refi.dscr == null ? { value: "--", sub: `Enter the ${rentWord} rent in step 3 to see the DSCR on your refinance.`, tone: "default" }
+                : refi.dscr == null ? { value: "--", sub: mfMode ? "Enter the traditional rent for each unit type in step 3 to see the DSCR on your refinance." : `Enter the ${rentWord} rent in step 3 to see the DSCR on your refinance.`, tone: "default" }
                 : refi.cashToClose >= 1 ? { value: refi.dscr.toFixed(2), sub: `On a ${fmt$(refi.newLoan)} DSCR refinance, which does not pay off the ${fmt$(refi.payoff)} you owe. You would bring ${fmt$(refi.cashToClose)} to close. A smaller loan makes the DSCR look better than the deal is.`, tone: "bad" }
-                : { value: refi.dscr.toFixed(2), sub: `On the ${fmt$(refi.newLoan)} DSCR refinance: ${rentWord} rent / new payment with taxes and insurance. Most want ${TARGETS.dscrMin}+.`, tone: refi.dscr >= TARGETS.dscrMin ? "good" : "warn" };
+                : { value: refi.dscr.toFixed(2), sub: commercial ? `On the ${fmt$(refi.newLoan)} refinance: traditional NOI / new loan payment. Most commercial lenders want 1.20 to 1.25 or higher.` : `On the ${fmt$(refi.newLoan)} DSCR refinance: ${rentWord} rent / new payment with taxes and insurance. Most want ${TARGETS.dscrMin}+.`, tone: refi.dscr >= TARGETS.dscrMin ? "good" : "warn" };
               return <Stat label="Lender DSCR (refinance)" value={v.value} sub={v.sub} tone={v.tone} />;
             })() : <Stat label="Lender DSCR" value={!(arvNum > 0) && bankLoan ? "--" : a.dscr ? a.dscr.toFixed(2) : "--"}
-              sub={!(arvNum > 0) && bankLoan ? "Enter the after-repair value in step 6. Lenders size the loan on what the house is worth." : a.dscr ? `${model === "private" ? "traditional" : "whole-house"} rent / loan payment with taxes and insurance. Most want ${TARGETS.dscrMin}+${a.dscrRoom ? `. Using your furnished rents: ${a.dscrRoom.toFixed(2)}` : ""}` : `Enter the ${model === "private" ? "traditional" : "whole-house"} rent in step 3. Most lenders use that, not room rents.`}
+              sub={!(arvNum > 0) && bankLoan ? (commercial ? "Enter the market cap rate in step 6. A 5+ unit building is valued on its income." : "Enter the after-repair value in step 6. Lenders size the loan on what the house is worth.") : a.dscr && commercial ? `Traditional NOI / loan payment. Most commercial lenders want 1.20 to 1.25 or higher.` : a.dscr ? `${mfMode ? "traditional rent of the rented units" : model === "private" ? "traditional rent" : "whole-house rent"} / loan payment with taxes and insurance. Most want ${TARGETS.dscrMin}+${a.dscrRoom ? `. Using your furnished rents: ${a.dscrRoom.toFixed(2)}` : ""}` : mfMode ? "Enter the traditional rent for each unit type in step 3. Most lenders use that, not room or furnished rents." : `Enter the ${model === "private" ? "traditional" : "whole-house"} rent in step 3. Most lenders use that, not room rents.`}
               tone={loanTooBig || (!(arvNum > 0) && bankLoan) ? "bad" : a.dscr == null ? "default" : a.dscr >= TARGETS.dscrMin ? "good" : "warn"} />}
-            {finalRefi && <Stat label="Cost per rentable room" value={pending ? "--" : fmt$(a.costPerRoom)} sub="price + renovation / rooms" />}
+            {finalRefi && <Stat label={mfMode ? "Cost per door" : "Cost per rentable room"} value={pending ? "--" : fmt$(a.costPerRoom)} sub={mfMode ? "price + renovation / rooms and units you rent" : "price + renovation / rooms"} />}
             {loanTooBig && <div className="col-span-2 -mt-1 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-[11.5px] leading-snug text-rose-900">The DSCR only compares rent to the payment. It does not check value. At the after-repair value you entered, a lender would not make this loan. See step 6.</div>}
             <Stat label="Break-even occupancy" value={h.breakEvenOcc != null ? pct(h.breakEvenOcc) : "--"} sub="rented share needed to cover every cost" tone={h.breakEvenOcc == null ? "default" : h.breakEvenOcc <= 80 ? "good" : h.breakEvenOcc <= 92 ? "warn" : "bad"} />
             {type === "hack" && (() => { const v = a.rentedCount ? cocView(a.coc, a.cashIn, a.cashFlow, a.paybackMonths) : { value: pct(a.coc), sub: "yearly cash flow / cash in" }; return <Stat label="Cash-on-cash" value={v.value} sub={v.sub} />; })()}
@@ -904,6 +962,8 @@ function Analyzer({ onLock, trialEnds }) {
   );
 }
 
+const CAP_TIP = "What similar buildings in the area sell for, shown as yearly NOI divided by price. A 5+ unit building is valued on its income: traditional NOI divided by this rate. Ask a local commercial broker or appraiser for it. A lower cap rate means a higher value.";
+
 // "How to use" guide, opened from the header. Keep it in step with the step order in CLAUDE.md.
 function HowToUse({ onClose }) {
   useEffect(() => {
@@ -914,11 +974,11 @@ function HowToUse({ onClose }) {
   const steps = [
     ["Address", "Optional. Type the address and pick it from the list. Look up confirms it and gives you links to find the beds, baths, square feet and taxes."],
     ["1. What kind of deal is it?", "Pick Buy & Convert, Creative Buy or House Hack. Then pick how you will rent it: Co-Living by the room, Private units, or Hybrid."],
-    ["2. The property", "Bedrooms, bathrooms and square feet as it sits today, and the bathrooms it will have once it is set up."],
-    ["3. Rent and income", "List every rentable bedroom or unit after the conversion and what each one rents for, furnished with utilities included. Also enter the traditional whole-house rent. Most lenders qualify the loan on that number, not on room rents."],
+    ["2. The property", "Bedrooms, bathrooms and square feet as it sits today, and the bathrooms it will have once it is set up. For a duplex up to a 100-unit building, enter the number of units, and step 3 turns into a unit mix."],
+    ["3. Rent and income", "List every rentable bedroom or unit after the conversion and what each one rents for, furnished with utilities included. Also enter the traditional whole-house rent. Most lenders qualify the loan on that number, not on room rents. In a building, each unit type rents co-living by the room, private mid-term, or traditional 12-month, and each one gets a traditional rent for the lender."],
     ["4. Getting it ready", "How many months until it is rented, the renovation items and the furnishing. Open each section to fill it in. Furnishing also takes your own total if you already have one."],
     ["5. Monthly operating costs", "These start with Hobknob's 12-month averages for a 5-bedroom co-living home. Change any of them to match your house and market."],
-    ["6. Buying it", "The price, the loan and the after-repair value. The price and the after-repair value are both required, so there are no numbers and no verdict until they are in. If you use hard money, pick your long-term plan to pay it off."],
+    ["6. Buying it", "The price, the loan and the after-repair value. The price and the after-repair value are both required, so there are no numbers and no verdict until they are in. If you use hard money, pick your long-term plan to pay it off. On a 5+ unit building, enter the market cap rate instead of an after-repair value, because those buildings are valued on their income. House hacking works up to 4 units."],
     ["7. 5-year assumptions", "Appreciation and taxes for the 5-year return. It does not show for hard money, because that loan comes due."],
   ];
   const results = [
@@ -1079,7 +1139,92 @@ function AddressBar({ d, set }) {
 }
 
 // Printable contractor documents, filled in from this deal.
-function ContractorDocs({ d, setIn }) {
+// Step 3 for a building: one row per unit type. Each row rents co-living by the room, private mid-term
+// (furnished, utilities included) or traditional 12-month (unfurnished, tenant pays utilities unless the
+// owner covers them). Every row gets a traditional rent, because lenders size the loan on it (Brian).
+function UnitMix({ d, a, type, setMix, addMix, removeMix, set }) {
+  const mf = a.mf;
+  const rows = d.mix || [];
+  const sel = "w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-sm text-slate-900 outline-none focus:border-emerald-500";
+  return (
+    <div className="mb-4">
+      <div className="space-y-3">
+        {rows.map((r, i) => (
+          <div key={i} className="rounded-xl border border-slate-200 p-3">
+            <div className="mb-2 flex items-center justify-between">
+              <span className="text-[12px] font-bold text-slate-800">Unit type {i + 1}</span>
+              <div className="flex items-center gap-2">
+                {type === "hack" && <button type="button" onClick={() => setMix(i, "live", !r.live)} className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${r.live ? "bg-emerald-600 text-white" : "bg-slate-100 text-slate-600"}`}>{r.live ? "You live in one" : "I live in one"}</button>}
+                {rows.length > 1 && <button type="button" onClick={() => removeMix(i)} aria-label={`Remove unit type ${i + 1}`} className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-rose-600"><X className="h-4 w-4" /></button>}
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-6">
+              <Field label="Name" className="col-span-2 sm:col-span-1"><Text value={r.label} onChange={(v) => setMix(i, "label", v)} placeholder="2 bed" /></Field>
+              <Field label="How many"><Num value={r.count} onChange={(v) => setMix(i, "count", v)} /></Field>
+              <Field label="Bedrooms" tip={r.use === "coliving" ? "Bedrooms in each unit that rent by the room." : "Bedrooms in each unit. Used for the furnishing estimate."}><Num value={r.beds} onChange={(v) => setMix(i, "beds", v)} /></Field>
+              <Field label="Rented as" className="col-span-2 sm:col-span-1" tip="Co-living: each bedroom rents on its own, furnished, utilities included. Mid-term: the whole unit rents furnished, utilities included. Traditional: a normal 12-month lease, unfurnished, tenant pays utilities.">
+                <select className={sel} value={r.use} onChange={(e) => setMix(i, "use", e.target.value)} aria-label="Rented as">
+                  {Object.keys(MF_USES).map((k) => <option key={k} value={k}>{{ coliving: "Co-living", private: "Mid-term", traditional: "Traditional" }[k]}</option>)}
+                </select>
+              </Field>
+              <Field label={r.use === "coliving" ? "Rent per room" : "Rent per unit"} hint="monthly"><Money value={r.rent} onChange={(v) => setMix(i, "rent", v)} placeholder="rent" /></Field>
+              {r.use === "traditional"
+                ? <Shown label="Traditional rent" hint="same" value={num(r.rent) > 0 ? fmt$(num(r.rent)) : "--"} />
+                : <Field label="Traditional rent" hint="per unit" tip="What one of these units would rent for on a normal 12-month lease, unfurnished, tenant pays utilities. Lenders use this, not room or furnished rents, to size the loan."><Money value={r.tradRent} onChange={(v) => setMix(i, "tradRent", v)} placeholder="rent" /></Field>}
+            </div>
+          </div>
+        ))}
+      </div>
+      {rows.length < MAX_MIX_ROWS && <button type="button" onClick={addMix} className="mt-3 inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700"><Plus className="h-3.5 w-3.5" />Add a unit type</button>}
+      {mf && (
+        <div className="mt-3 rounded-lg bg-slate-50 px-3 py-2 text-[12px] leading-snug text-slate-700">
+          <b>{mf.U} units</b>: {[mf.uCo ? `${mf.uCo} co-living with ${mf.rCo} rooms` : "", mf.uPriv ? `${mf.uPriv} private mid-term` : "", mf.uTrad ? `${mf.uTrad} traditional` : ""].filter(Boolean).join(", ") || "none yet"}. {a.rentedCount} doors that pay rent, {fmt$(a.grossRent)} a month at full occupancy.
+        </div>
+      )}
+      {mf && mf.mismatch && mf.U > 0 && <div className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[12px] text-amber-900">The unit mix adds up to {mf.U} units, but step 2 says {mf.declared}. The math uses the unit mix.</div>}
+      {type === "hack" && !rows.some((r) => r.live) && <div className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[12px] text-amber-900">Tap "I live in one" on the unit type you will live in, so that unit is not counted as rent.</div>}
+      <p className="mt-2 text-[11.5px] text-slate-600">Find room rents near the property on Facebook Marketplace, Furnished Finder, PadSplit, Roomster and Airbnb. Check Furnished Finder and Airbnb monthly stays for furnished units, and Zillow rentals for traditional rents.</p>
+      <div className="mt-3">
+        <Field label="Who pays the utilities?">
+          <Chips value={d.mfUtilities || "furnished"} onChange={(v) => set("mfUtilities", v)} opts={[["furnished", "You pay in co-living and mid-term units only"], ["all", "You pay in every unit"]]} />
+        </Field>
+        <p className="mt-1.5 text-[11.5px] text-slate-600">{d.mfUtilities === "all" ? "You cover the utilities in every unit, traditional ones too. That is common in buildings with one meter for everything." : "Co-living and mid-term units include utilities. Traditional tenants pay their own, and you still cover water, sewer, trash and the common areas."}</p>
+      </div>
+    </div>
+  );
+}
+
+// Step 5 for a building: each line is per unit, per room or for the whole building, then multiplied out.
+function MfExpenses({ d, a, setIn, set }) {
+  const mf = a.mf;
+  if (!mf) return null;
+  const word = { unit: "unit", tenantPays: "traditional unit", included: "unit you cover", room: "co-living room", furnished: "furnished unit", coUnit: "co-living unit", building: "" };
+  const total = a.opex + a.taxesMo + a.insMo;
+  return (
+    <div>
+      <div className="grid gap-3 sm:grid-cols-3">
+        {mf.lines.map((l) => {
+          const src = (MF_EXPENSES.find((e) => e[0] === l.k) || [])[4];
+          return (
+            <Field key={l.k} label={l.label} hint={l.basis === "building" ? "for the building" : `per ${word[l.basis]} x ${l.count.toLocaleString()} = ${fmt$(l.amt)}`} tip={src || undefined}>
+              <Money value={(d.mfExp || {})[l.k] ?? ""} onChange={(v) => setIn("mfExp", l.k, v)} placeholder={String(mfDefault(l.k, mf.U))} />
+            </Field>
+          );
+        })}
+        <Field label="Management per door" hint={d.selfManage ? "self-managed" : `x ${a.rentedCount} = ${fmt$(a.mgmt)}`} tip="Hobknob budgets $61.50 per door per month: each room in a co-living unit and each private or traditional unit. Keep it in even if you self-manage, so the deal still works the day you hire it out.">
+          <Money value={d.selfManage ? "0" : d.mgmtPerRoom} onChange={(v) => set("mgmtPerRoom", v)} />
+        </Field>
+      </div>
+      {a.effectiveIncome > 0 && a.expenseRatio != null && (
+        <div className={`mt-3 rounded-lg px-3 py-2 text-[12px] leading-snug ${a.expenseRatio < 35 ? "border border-amber-200 bg-amber-50 text-amber-900" : "bg-slate-50 text-slate-700"}`}>
+          Operating costs, taxes and insurance come to {fmt$(total)} a month, <b>{pct(a.expenseRatio)} of the income</b>.{a.expenseRatio < 35 ? " That looks low. Market-rate apartments usually run about 35% to 45%, and co-living and utilities-included units run higher. Something may be missing." : " Market-rate apartments usually run about 35% to 45%. Co-living and utilities-included units run higher because you pay the utilities."}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ContractorDocs({ d, setIn, mfMode }) {
   const f = projectFacts(d);
   const docs = d.docs || {};
   const items = [
@@ -1089,6 +1234,7 @@ function ContractorDocs({ d, setIn }) {
   ];
   return (
     <Card title="Contractor documents" sub="Print these for your walkthrough and your contractor. They fill in with this deal's address, bedrooms, bathrooms and the renovation items you entered. Each one opens ready to print or save as a PDF.">
+      {mfMode && <div className="mb-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[12px] leading-snug text-amber-900">These documents are built for one house for now. For a building, use them as a starting point and edit them unit by unit, since you can type over any text.</div>}
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label="Your name"><Text value={docs.ownerName} onChange={(v) => setIn("docs", "ownerName", v)} placeholder="Name or company" /></Field>
         <Field label="Contractor" hint="optional"><Text value={docs.contractor} onChange={(v) => setIn("docs", "contractor", v)} placeholder="Contractor or company" /></Field>
@@ -1157,8 +1303,8 @@ function downloadReport(d, a, wit) {
       !wit.noCashLeft && wit.rentNeeded == null && wit.maxPrice == null ? "The target is out of reach by changing the rent or the price alone." : ""].filter(Boolean).join(" ");
   const dscrRows = a.hard
     ? (rf && rf.type === "dscr" && !rf.missingValue && rf.dscr != null ? row(`Lender DSCR on the ${fmt$(rf.newLoan)} refinance (traditional rent)`, rf.dscr.toFixed(2)) : "")
-    : `${a.dscr ? row("Lender DSCR (traditional rent)", a.dscr.toFixed(2)) : ""}${a.dscrRoom ? row("DSCR using furnished rents (few lenders count this)", a.dscrRoom.toFixed(2)) : ""}`;
-  const html = `<!doctype html><html><head><meta charset="utf-8"><title>${esc(name)} | Co-Living Deal Analysis</title>
+    : `${a.dscr ? row(a.mf && a.mf.commercial ? "Lender DSCR (traditional NOI / loan payment)" : "Lender DSCR (traditional rent)", a.dscr.toFixed(2)) : ""}${a.dscrRoom && !(a.mf && a.mf.commercial) ? row("DSCR using furnished rents (few lenders count this)", a.dscrRoom.toFixed(2)) : ""}`;
+  const html = `<!doctype html><html><head><meta charset="utf-8"><title>${esc(name)} | Hobknob's Deal Analysis</title>
 <style>body{font-family:-apple-system,Segoe UI,Arial,sans-serif;color:#0f172a;max-width:760px;margin:24px auto;padding:0 16px}
 h1{font-size:22px;margin:8px 0 2px}h2{font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:#475569;margin:22px 0 6px;border-bottom:2px solid #6cbb4a;padding-bottom:4px}
 table{width:100%;border-collapse:collapse;font-size:13px}td{padding:5px 4px;border-bottom:1px solid #e2e8f0}td.n{text-align:right;font-family:ui-monospace,Menlo,monospace}
@@ -1168,7 +1314,8 @@ table{width:100%;border-collapse:collapse;font-size:13px}td{padding:5px 4px;bord
 <div class="v"><b>${esc(a.verdict.label)}</b><br>${esc(a.verdict.note)}</div>
 <h2>Results</h2><table>
 ${row(hl.isFinal ? "Monthly cash flow (after the hard money is paid off)" : "Monthly cash flow", fmt$(hl.cashFlow))}${row("Cash needed", fmt$(a.cashIn))}${hl.isFinal ? row("Cash left in the deal", fmt$(Math.max(0, hl.cashIn))) : ""}${hl.isFinal && hl.refi.payment > 0 ? row("New loan payment", fmt$(hl.refi.payment)) : ""}${row("Cash-on-cash", hl.cashIn <= 0 && hl.cashFlow > 0 ? "\u221E (no cash left in the deal)" : pct(hl.coc))}
-${row("Cost per rentable room", fmt$(a.costPerRoom))}
+${a.mf ? row("Units in the building", `${a.mf.U} (${[a.mf.uCo ? `${a.mf.uCo} co-living, ${a.mf.rCo} rooms` : "", a.mf.uPriv ? `${a.mf.uPriv} private mid-term` : "", a.mf.uTrad ? `${a.mf.uTrad} traditional` : ""].filter(Boolean).join(", ")})`) + row("Price per unit", fmt$(a.pricePerUnit)) : ""}${a.mf && a.mf.commercial && a.arvUsed > 0 ? row(`Value at a ${pct(a.mf.cap)} cap rate (traditional income)`, fmt$(a.arvUsed)) : ""}${a.balloonDue > 0 && a.type === "buy" ? row(`Balloon due in ${a.balloonYears} years`, fmt$(a.balloonDue)) : ""}${a.expenseRatio != null && a.mf ? row("Expenses as a share of income", pct(a.expenseRatio)) : ""}
+${row(a.mf ? "Cost per door" : "Cost per rentable room", fmt$(a.costPerRoom))}
 ${dscrRows}${hl.breakEvenOcc != null ? row("Break-even occupancy", pct(hl.breakEvenOcc)) : ""}
 ${a.hack ? row("Your monthly housing cost", fmt$(Math.max(0, a.hack.yourCost))) : ""}</table>
 <h2>Monthly</h2><table>
@@ -1181,7 +1328,7 @@ ${row("Net operating income", fmt$(a.noi))}${hl.isFinal ? `${hl.refi.payment > 0
 ${a.five ? `<h2>5-year return</h2><table>${row("Cash flow", fmt$(a.five.cashflow5))}${row("Loan paid down", fmt$(a.five.paydown))}${row("Appreciation", fmt$(a.five.appreciation))}${row("Depreciation tax savings", fmt$(a.five.depreciationSavings))}${row("Total", fmt$(a.five.total))}</table>` : ""}
 ${witText ? `<h2>What it takes</h2><div style="font-size:13px">${esc(witText)}</div>` : ""}
 ${d.notes ? `<h2>Notes</h2><div style="font-size:13px;white-space:pre-wrap">${esc(d.notes)}</div>` : ""}
-<p class="muted">Prepared with the Hobknob Co-Living Academy Deal Analyzer on ${new Date().toLocaleDateString()}. For education only. These are estimates, not guarantees, and real results vary. Not financial, legal or tax advice. Verify every number before you commit.</p>
+<p class="muted">Prepared with Hobknob's Deal Analyzer on ${new Date().toLocaleDateString()}. For education only. These are estimates, not guarantees, and real results vary. Not financial, legal or tax advice. Verify every number before you commit.</p>
 </body></html>`;
   const blob = new Blob([html], { type: "text/html" });
   const url = URL.createObjectURL(blob);

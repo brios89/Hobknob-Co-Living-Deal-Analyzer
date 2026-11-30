@@ -70,6 +70,104 @@ export const TARGETS = {
   dscrMin: 1.25,                                   // typical DSCR lender minimum
 };
 
+// ---- Multifamily (2 to 100+ units) ----
+// Each unit-mix row rents one of three ways: co-living by the room, a private furnished mid-term unit,
+// or a traditional 12-month unfurnished unit. Defaults are per month. Sources checked Nov 2026:
+// NAA Income/Expense IQ 2024 same-store survey (per unit per year: repairs and maintenance $1,098,
+// utilities $1,304, administrative and payroll $2,323, leasing $292), NAA turnover survey (46.8% of units
+// turn over a year at about $1,800 each), replacement reserve rule of thumb ($250 to $350 a unit a year),
+// Census 2024 ACS via Apartment List (renters average about $201 a month for electric, gas, water and heat),
+// and Hobknob's own 5-bedroom home averages for the co-living lines.
+// basis: unit = every unit, tenantPays = traditional units where the tenant pays utilities,
+// included = private or traditional units where the owner pays utilities, room = each co-living room,
+// furnished = private and co-living units, coUnit = each co-living unit, building = one amount for the building.
+export const MF_USES = { coliving: "Co-living by the room", private: "Private mid-term (furnished)", traditional: "Traditional 12-month" };
+export const MF_EXPENSES = [
+  ["maint", "Repairs and maintenance", 92, "unit", "NAA 2024: $1,098 a unit a year"],
+  ["turnover", "Turnover and make-ready", 70, "unit", "NAA: about 47% of units turn over each year at about $1,800 each"],
+  ["reserve", "Replacement reserve", 25, "unit", "Rule of thumb: $250 to $350 a unit a year"],
+  ["leasing", "Leasing and marketing", 24, "unit", "NAA 2024: $292 a unit a year"],
+  ["payroll", "Payroll and office (on-site staff)", 194, "unit", "NAA 2024: about $194 a unit a month at large communities. Small buildings with a manager often have none, so it starts at $0 under 50 units."],
+  ["ownerUtil", "Water, sewer, trash and common areas", 109, "tenantPays", "NAA 2024: $1,304 a unit a year in utilities the owner pays"],
+  ["unitUtil", "Utilities in each unit you cover", 201, "included", "Census 2024: renters average about $201 a month for electric, gas, water and heat"],
+  ["roomUtil", "Utilities per co-living room", 101, "room", "Hobknob: about $505 a month for a 5-bedroom home"],
+  ["wifi", "Wifi", 75, "furnished", "Hobknob average per home"],
+  ["cleaning", "Common area cleaning", 100, "coUnit", "Hobknob average per home"],
+  ["supplies", "Supplies (TP, paper towels, cleaning supplies)", 50, "coUnit", "Hobknob average per home"],
+  ["security", "Ring / security", 12, "coUnit", "Hobknob average per home"],
+  ["grounds", "Grounds, snow and pest control", 80, "building", "Hobknob average for one house lot. A bigger property costs more, so get a quote."],
+  ["otherExp", "Other", 0, "building", ""],
+];
+export const MF_COMMERCIAL_AT = 5;          // 5+ units: commercial loans, value from income
+export const mfDefault = (k, units) => (k === "payroll" && units < 50 ? 0 : (MF_EXPENSES.find((e) => e[0] === k) || [])[2] || 0);
+export const isMultifamily = (d) => num(d && d.buildingUnits) >= 2;
+
+// Turns the unit mix into the rooms and units the main math already knows, plus the multifamily
+// expense lines, furnishing, the traditional-rent numbers lenders use, and (5+ units) the value from
+// the market cap rate. Lenders size the loan on traditional rents (Brian), so the value and the lender
+// DSCR use the traditional rent the student enters for each unit type.
+export function multifamily(d) {
+  const type = DEAL_TYPES[d.dealType] ? d.dealType : "buy";
+  const rows = (d.mix || []).map((r) => ({
+    label: String(r.label || "").trim(), count: Math.max(0, Math.round(num(r.count))),
+    use: MF_USES[r.use] ? r.use : "traditional", beds: Math.max(0, Math.round(num(r.beds))),
+    rent: num(r.rent), tradRent: r.use === "traditional" ? num(r.rent) : num(r.tradRent), live: type === "hack" && !!r.live,
+  }));
+  const utilAll = d.mfUtilities === "all";
+  let U = 0, uTrad = 0, uPriv = 0, uCo = 0, rCo = 0, tradGross = 0, missingTrad = false, ownerUsed = false;
+  const rooms = [], units = [];
+  const furnLines = [];
+  rows.forEach((r) => {
+    if (r.count <= 0) return;
+    U += r.count;
+    if (r.use === "traditional") uTrad += r.count; else if (r.use === "private") uPriv += r.count; else { uCo += r.count; rCo += r.count * r.beds; }
+    if (!(r.tradRent > 0)) missingTrad = true;
+    tradGross += r.tradRent * r.count;
+    for (let i = 0; i < r.count; i++) {
+      const owner = r.live && !ownerUsed && i === 0;   // a house hack: you live in one unit of this row
+      if (r.use === "coliving") for (let b = 0; b < r.beds; b++) rooms.push({ rent: r.rent, owner });
+      else units.push({ rent: r.rent, owner });
+      if (owner) ownerUsed = true;
+    }
+    // Furnishing per furnished unit, from Brian's furnishing analyzer (appliances not included):
+    // each bedroom, one bathroom, the kitchen and the living room, plus a dining room for co-living.
+    if (r.use !== "traditional") {
+      const per = r.beds * FURNISH_RATES.bedroom + FURNISH_RATES.bathroom + FURNISH_RATES.kitchen + FURNISH_RATES.living + (r.use === "coliving" ? FURNISH_RATES.dining : 0);
+      furnLines.push({ label: `${r.label || (r.beds ? `${r.beds}-bed` : "Unit")} ${r.use === "coliving" ? "co-living" : "private"} units`, qty: r.count, rate: per, cost: per * r.count });
+    }
+  });
+  const tenantPays = utilAll ? 0 : uTrad;
+  const included = uPriv + (utilAll ? uTrad : 0);
+  const basisCount = { unit: U, tenantPays, included, room: rCo, furnished: uPriv + uCo, coUnit: uCo, building: 1 };
+  const exp = d.mfExp || {};
+  const per = (k) => (String(exp[k] ?? "").trim() !== "" ? num(exp[k]) : mfDefault(k, U));
+  const lines = MF_EXPENSES.map(([k, label, , basis]) => ({ k, label, basis, per: per(k), count: basisCount[basis], amt: per(k) * basisCount[basis] }))
+    .filter((l) => l.count > 0 || l.basis === "building");
+  const utilities = lines.filter((l) => ["ownerUtil", "unitUtil", "roomUtil"].includes(l.k)).reduce((a, l) => a + l.amt, 0);
+  const grounds = per("grounds");
+  const furnTotal = furnLines.reduce((a, l) => a + l.cost, 0);
+  const commercial = U >= MF_COMMERCIAL_AT;
+  // Traditional NOI: the building as if every unit rented the traditional way (tenant pays utilities
+  // unless the owner covers every unit), with the same management per door, taxes and insurance.
+  const price = num(d.price), occ = Math.min(100, Math.max(0, num(d.occupancy ?? 95))) / 100;
+  const taxesMo = num(d.taxMode) === 1 ? num(d.taxMonthly) : (price * num(d.taxPct ?? 1.85)) / 100 / 12;
+  const insMo = num(d.insMode) === 1 ? num(d.insMonthly) : (price * num(d.insPct ?? 1.2)) / 100 / 12;
+  const mgmtPer = d.selfManage ? 0 : num(d.mgmtPerRoom ?? MGMT_PER_ROOM);
+  const tradOpex = (per("maint") + per("turnover") + per("reserve") + per("leasing") + per("payroll")) * U
+    + (utilAll ? per("unitUtil") : per("ownerUtil")) * U + per("grounds") + per("otherExp") + mgmtPer * U;
+  const tradNoi = tradGross * occ + num(d.otherIncome) - tradOpex - taxesMo - insMo;
+  const cap = num(d.capRate);
+  const value = commercial && cap > 0 && tradNoi > 0 ? (tradNoi * 12) / (cap / 100) : 0;
+  const declared = Math.round(num(d.buildingUnits));
+  return {
+    rows, U, uTrad, uPriv, uCo, rCo, rooms, units, lines, utilities, grounds, utilAll,
+    furn: { lines: furnLines, diy: furnTotal, hireExtra: 0, total: furnTotal },
+    commercial, tradGross, tradNoi, missingTrad, cap, value, declared, mismatch: U !== declared,
+    // Lender rent for 2 to 4 unit DSCR loans: the traditional rent of the units that will be rented.
+    lenderRent: rows.reduce((a, r) => a + r.tradRent * Math.max(0, r.count - (r.live ? 1 : 0)), 0),
+  };
+}
+
 export const DEAL_TYPES = {
   buy: "Buy & Convert",
   creative: "Creative Buy",
@@ -81,7 +179,22 @@ export const DEAL_TYPES = {
 // loan. Financing them changes the payment, which changes the holding cost, so analyze() settles the
 // amount over a few passes (it converges fast because a few months of interest is small).
 export function analyze(d) {
-  return withFinal(d, analyzeSetup(d));
+  const dd = mfDeal(d);
+  return withFinal(dd, analyzeSetup(dd));
+}
+
+// A building deal, reshaped so the main math can run it: the unit mix becomes rooms and units, the
+// multifamily expense lines replace the single-house list, and on 5+ units the value comes from the cap rate.
+function mfDeal(d) {
+  if (!isMultifamily(d)) return d;
+  const mf = multifamily(d);
+  return {
+    ...d, rooms: mf.rooms, units: mf.units,
+    expenses: { lawn: mf.grounds, hoa: 0 },
+    wholeHouseRent: mf.commercial ? "" : mf.lenderRent,
+    arv: mf.commercial ? mf.value : d.arv,
+    furnishOverride: d.furnishOverride, _mf: mf,
+  };
 }
 
 // Hard money is a bridge. Once the long-term plan pays it off, the headline numbers (cash flow,
@@ -220,17 +333,18 @@ function analyzeCore(d, setupAmount, setupMode) {
 
   // ---- Operating expenses ----
   const exp = d.expenses || {};
-  const opexLines = EXPENSE_ITEMS.map(([k, label]) => ({ k, label, amt: num(exp[k]) }));
+  const mf = d._mf || null;
+  const opexLines = mf ? mf.lines.map((l) => ({ k: l.k, label: l.label, amt: l.amt })) : EXPENSE_ITEMS.map(([k, label]) => ({ k, label, amt: num(exp[k]) }));
   const mgmt = d.selfManage ? 0 : num(d.mgmtPerRoom ?? MGMT_PER_ROOM) * rentedCount;
   const opex = opexLines.reduce((a, l) => a + l.amt, 0) + mgmt;
-  const utilities = UTILITY_KEYS.reduce((a, k) => a + num(exp[k]), 0);
+  const utilities = mf ? mf.utilities : UTILITY_KEYS.reduce((a, k) => a + num(exp[k]), 0);
 
   // NOI: income after operating costs, before the loan.
   const noi = effectiveIncome - opex - taxesMo - insMo;
   const cashFlow = noi - debtService;
 
   // ---- Setup costs ----
-  const furn = furnishingEstimate({ ...(d.furnish || {}), hire: !!(d.furnish && d.furnish.hire) });
+  const furn = mf ? mf.furn : furnishingEstimate({ ...(d.furnish || {}), hire: !!(d.furnish && d.furnish.hire) });
   const furnishing = d.furnishOverride !== "" && d.furnishOverride != null && num(d.furnishOverride) > 0 ? num(d.furnishOverride) : furn.total;
   const months = num(d.monthsToRent);
   // Carrying cost while the home fills: the loan, taxes and insurance, HOA, lawn, and about half the utilities.
@@ -257,7 +371,10 @@ function analyzeCore(d, setupAmount, setupMode) {
   // not room rents. Brian knows of only one lender that counts by-the-room income, and a few that
   // count short-term rental income. So the main DSCR uses the traditional rent the student enters.
   const dscrRoom = pitia > 0 ? effectiveIncome / pitia : null;
-  const dscr = pitia > 0 && num(d.wholeHouseRent) > 0 ? num(d.wholeHouseRent) / pitia : null;
+  // 5+ units: commercial lenders use NOI divided by the loan payment, with NOI on traditional rents.
+  const dscr = mf && mf.commercial
+    ? (pAndI + notePay > 0 && mf.tradNoi > 0 && !mf.missingTrad ? mf.tradNoi / (pAndI + notePay) : null)
+    : pitia > 0 && num(d.wholeHouseRent) > 0 ? num(d.wholeHouseRent) / pitia : null;
   const allIn = price + reno;
   const capRate = allIn > 0 ? ((noi * 12) / allIn) * 100 : null;
   const costPerRoom = rentableCount > 0 ? allIn / rentableCount : null;
@@ -271,7 +388,7 @@ function analyzeCore(d, setupAmount, setupMode) {
   // Co-living vs renting the whole house to one family.
   const wholeHouse = num(d.wholeHouseRent);
   const extras = COLIVING_EXTRA_KEYS.reduce((a, k) => a + num(exp[k]), 0) + mgmt;
-  const premium = wholeHouse > 0 ? { gross: effectiveIncome - wholeHouse * occ, extras, net: effectiveIncome - wholeHouse * occ - extras } : null;
+  const premium = !mf && wholeHouse > 0 ? { gross: effectiveIncome - wholeHouse * occ, extras, net: effectiveIncome - wholeHouse * occ - extras } : null;
 
   // 5-year view (ownership only).
   let five = null;
@@ -288,7 +405,9 @@ function analyzeCore(d, setupAmount, setupMode) {
     const total = cashflow5 + paydownMain + paydownNote + appreciation + depreciationSavings;
     five = { cashflow5, paydown: paydownMain + paydownNote, appreciation, depreciationSavings, total, avgAnnualPct: cashIn > 0 ? (total / yrs / cashIn) * 100 : null, value0 };
   }
-  const balloonDue = type === "creative" && balloonYears > 0 ? balanceAfter(loan, loanRate, loanYears, balloonYears * 12) : 0;
+  // Commercial loans on 5+ units usually come due in 5 to 10 years, long before they are paid off.
+  if (mf && mf.commercial && type === "buy" && !hard) balloonYears = num(d.mfBalloon ?? 7);
+  const balloonDue = (type === "creative" || (mf && mf.commercial && type === "buy" && !hard)) && balloonYears > 0 ? balanceAfter(loan, loanRate, loanYears, balloonYears * 12) : 0;
 
   // House hack: what living there costs you.
   const hack = type === "hack" ? { yourCost: -cashFlow, current: num(d.currentHousing), savings: num(d.currentHousing) + cashFlow, ownerRoomValue } : null;
@@ -298,6 +417,12 @@ function analyzeCore(d, setupAmount, setupMode) {
   if (rentedCount === 0 || grossRent <= 0) verdict = { tone: "none", label: "Add your rooms and rents", note: "Enter the rentable bedrooms (or units) and what each one rents for." };
   // Every deal needs a price. Without one there is no loan and no real cash flow (Brian, Nov 2026).
   else if (!(price > 0)) verdict = { tone: "none", label: "Add the purchase price", note: "There is no deal without a price. Enter it in step 6 to see the numbers and the verdict." };
+  // House hacking stops at 4 units. Above that it is a commercial building (Brian).
+  else if (mf && type === "hack" && mf.U > 4) verdict = { tone: "none", label: "House hacking works up to 4 units", note: "Above 4 units it is a commercial building, so the house hack loans do not apply. Pick Buy & Convert or Creative Buy." };
+  // 5+ units are valued on income, so the traditional rents and a market cap rate are needed.
+  else if (mf && mf.commercial && type === "buy" && mf.missingTrad) verdict = { tone: "none", label: "Add the traditional rents", note: "Enter the traditional rent for every unit type in step 3. Lenders value a 5+ unit building on traditional rents." };
+  else if (mf && mf.commercial && type === "buy" && !(mf.cap > 0)) verdict = { tone: "none", label: "Add the market cap rate", note: "A 5+ unit building is valued on its income, not on comps. Enter the market cap rate in step 6 to see the verdict." };
+  else if (mf && mf.commercial && type === "buy" && !(mf.value > 0)) verdict = { tone: "pass", label: "No value at traditional rents", note: "On traditional rents the building does not cover its costs, so a lender would see no value to lend on." };
   // Buy & Convert and House Hack need a value: lenders lend on what the house is worth (Brian, Nov 2026).
   else if ((type === "buy" || type === "hack") && !(num(d.arv) > 0)) verdict = { tone: "none", label: "Add the after-repair value", note: "Lenders lend based on what the house is worth once it is done. Enter it in step 6 to see the verdict." };
   // A hard money loan bigger than the house is worth will not get funded.
@@ -305,7 +430,9 @@ function analyzeCore(d, setupAmount, setupMode) {
     verdict = { tone: "pass", label: "Loan is bigger than the house is worth", note: `The hard money loan (${fmt$(loan)}) is more than the ${fmt$(num(d.arv))} after-repair value. Most hard money lenders stop at 70% to 75% of it.` };
   // A bank, DSCR or FHA loan bigger than lenders allow for the value is not a real loan.
   else if (!hard && (type === "buy" || type === "hack") && loan > (num(d.arv) * (type === "hack" ? 96.5 : 80)) / 100)
-    verdict = { tone: "pass", label: "Loan is bigger than the value allows", note: `Lenders lend up to about ${type === "hack" ? "96.5%" : "75% to 80%"} of what the house is worth. At ${fmt$(num(d.arv))}, this loan would not happen. Check the after-repair value or plan to bring more cash.` };
+    verdict = { tone: "pass", label: "Loan is bigger than the value allows", note: mf && mf.commercial
+      ? `Commercial lenders lend up to about 75% to 80% of the building's value. At ${fmt$(num(d.arv))} (traditional income at your cap rate), this loan would not happen. Bring more cash or recheck the numbers.`
+      : `Lenders lend up to about ${type === "hack" ? "96.5%" : "75% to 80%"} of what the ${mf ? "building" : "house"} is worth. At ${fmt$(num(d.arv))}, this loan would not happen. Check the after-repair value or plan to bring more cash.` };
   else if (type === "hack") {
     verdict = hack.yourCost <= 0
       ? { tone: "strong", label: "You live for free", note: `The other rooms cover every cost and pay you about ${fmt$(Math.abs(hack.yourCost))} a month.` }
@@ -313,13 +440,18 @@ function analyzeCore(d, setupAmount, setupMode) {
         ? { tone: "solid", label: "Cheaper than your rent now", note: `Living there costs about ${fmt$(hack.yourCost)} a month, ${fmt$(hack.current - hack.yourCost)} less than you pay now.` }
         : { tone: "thin", label: "Costs more than you pay now", note: hack.current > 0 ? `Living there costs about ${fmt$(hack.yourCost)} a month, more than the ${fmt$(hack.current)} you pay now.` : `Living there costs about ${fmt$(hack.yourCost)} a month. Enter what you pay for housing now to compare.` };
   } else verdict = { ...cashVerdict(cashFlow, cashIn, coc), byCash: true };
+  // Verdicts where a lender or the rules say no, whatever the cash flow. What it takes skips these.
+  if (/bigger than|No value at traditional rents|House hacking works up to/.test(verdict.label)) verdict.blocked = true;
 
   return {
     type, owns, occ, rentableCount, rentedCount, grossRent, grossRoomRent, grossUnitRent, otherIncome, effectiveIncome,
     price, reno, closing, loan, down, pAndI, mi, notePay, sellerNote, debtService, taxesMo, insMo,
     opexLines, mgmt, opex, utilities, noi, cashFlow, annualCF, furn, furnishing, holding, holdingMonthly, months,
     cashIn, cashInLines, coc, dscr, dscrRoom, capRate, costPerRoom, breakEvenOcc, paybackMonths, cfPerRoom, premium, five,
-    balloonDue, hack, verdict, perRoomMgmt, financedReno, upfrontSeller, hard, pointsCash, closingCash, setupLoan, setupFinanced,
+    balloonDue, balloonYears, hack, verdict, perRoomMgmt, financedReno, upfrontSeller, hard, pointsCash, closingCash, setupLoan, setupFinanced,
+    mf, arvUsed: num(d.arv), dscrRent: num(d.wholeHouseRent),
+    pricePerUnit: mf && mf.U > 0 ? allIn / mf.U : null,
+    expenseRatio: effectiveIncome > 0 ? ((opex + taxesMo + insMo) / effectiveIncome) * 100 : null,
   };
 }
 
@@ -345,7 +477,7 @@ export function refiPlan(d, a) {
   const sl = a.setupLoan;
   const payoff = a.hard.balloon + (sl && sl.payAtRefi ? sl.balanceAtRefi : 0);
   // The refinance is sized on the after-repair value only. No value, no refinance number.
-  const value = num(d.arv) > 0 ? num(d.arv) : 0;
+  const value = a.arvUsed > 0 ? a.arvUsed : 0;
   const type = d.refiType || "dscr";
   let newLoan = 0, costs = 0, payment = 0, rate = 0, years = 0, io = false;
   let kind = "cashout", capped = false;
@@ -373,13 +505,14 @@ export function refiPlan(d, a) {
   const cashFlow = a.noi - payment - (sl && !sl.payAtRefi ? sl.payment : 0);
   const cashLeftIn = a.cashIn + cashToClose;
   const pitia = payment + a.taxesMo + a.insMo + num((d.expenses || {}).hoa);
-  const tradRent = num(d.wholeHouseRent);
+  const tradRent = a.dscrRent;
+  const commercialDscr = a.mf && a.mf.commercial;
   return {
     missingValue: type === "dscr" && !(value > 0),
     pitia, taxesIns: a.taxesMo + a.insMo + num((d.expenses || {}).hoa),
     type, kind, capped, payoff, value, newLoan, costs, payment, rate, years, io, cashToClose, cashFlow, cashLeftIn,
     coc: cashLeftIn > 0 ? (cashFlow * 12 / cashLeftIn) * 100 : null,
-    dscr: type === "dscr" && pitia > 0 && tradRent > 0 ? tradRent / pitia : null,
+    dscr: type !== "dscr" ? null : commercialDscr ? (payment > 0 && a.mf.tradNoi > 0 && !a.mf.missingTrad ? a.mf.tradNoi / payment : null) : pitia > 0 && tradRent > 0 ? tradRent / pitia : null,
     ltv: value > 0 ? (newLoan / value) * 100 : null,
   };
 }
@@ -399,13 +532,14 @@ export function whatItTakes(d, targetCoc) {
   // With none of your cash left in, any positive cash flow is an infinite return, so it beats any target.
   const hits = (a) => {
     const h = a.headline;
+    if (a.verdict.blocked) return false;
     if (targetCoc == null) return h.cashFlow >= 0;
     if (h.cashFlow > 0 && h.cashIn <= 0) return true;
     return h.coc != null && h.coc >= targetCoc;
   };
   const noCashLeft = base.headline.cashFlow > 0 && base.headline.cashIn <= 0;
   // 1) Average rent per room/unit needed (scales every rent by the same factor).
-  const scale = solve(0, 10, (k) => hits(analyze({ ...d, rooms: (d.rooms || []).map((r) => ({ ...r, rent: num(r.rent) * k })), units: (d.units || []).map((u) => ({ ...u, rent: num(u.rent) * k })) })));
+  const scale = solve(0, 10, (k) => hits(analyze({ ...d, rooms: (d.rooms || []).map((r) => ({ ...r, rent: num(r.rent) * k })), units: (d.units || []).map((u) => ({ ...u, rent: num(u.rent) * k })), mix: (d.mix || []).map((r) => ({ ...r, rent: num(r.rent) * k, tradRent: r.use === "traditional" ? num(r.rent) : r.tradRent })) })));
   const avgNow = base.rentedCount > 0 ? base.grossRent / base.rentedCount : 0;
   const rentNeeded = scale >= 9.99 ? null : avgNow * scale;
   // 2) Max price that still hits the target.
